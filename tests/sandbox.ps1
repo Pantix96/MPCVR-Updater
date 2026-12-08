@@ -1,7 +1,8 @@
-﻿# Prüft --update und den Start von MPC-HC in einem Wegwerf-Ordner mit dem echten neuesten Release (braucht Netz).
+﻿# Prüft --update und den Start von MPC-HC in einem Wegwerf-Ordner mit dem echten neuesten Release (braucht Netz, 8 GitHub-API-Abfragen).
+param([string]$Exe = (Join-Path $PSScriptRoot '..\MPCVR-Updater.exe'))
 # Nebenwirkung: Der Start-Test stößt die eingerichtete Aufgabe "MPCVR-Plus Update" an, wie jeder Start von MPC-HC.
 $ErrorActionPreference = 'Stop'
-$exe = Join-Path $PSScriptRoot '..\MPCVR-Updater.exe' | Resolve-Path
+$exe = Resolve-Path $Exe
 if (Get-Process mpc-hc64 -ErrorAction SilentlyContinue) { throw 'MPC-HC läuft: der Updater würde verschieben. Erst schließen.' }
 
 $root = Join-Path $env:TEMP ('mpcvr-sandbox-' + [guid]::NewGuid().ToString('N'))
@@ -55,6 +56,21 @@ try {
     Check ((Get-Item "$mpc\MPCVR\MpcVideoRenderer64.ax").Length -gt 100000) '4. neue Datei installiert'
     Check ((Test-Path "$mpc\MPCVR\nvidia-vfx\keep.dll") -and (Test-Path "$mpc\MPCVR\dlss\nvngx_dlss.dll")) '4. fremde Dateien unberührt'
     Check ((LogLines)[-1] -like "*$tag installiert (vorher: MPCVR-Plus-0.1)") '4. Log: vorher-Version'
+
+    # 6. Ein MPC-HC-Setup legt seinen eigenen Renderer darüber (gleiche Version eingetragen): erkennen und ersetzen
+    Check ((Get-Content "$dir\version.txt").Count -eq 3) '6. version.txt mit Prüfsummen'
+    Set-Content "$mpc\MPCVR\MpcVideoRenderer64.ax" 'stock'
+    Check ((Run-Update) -eq 0) '6. Exit-Code 0'
+    Check ((Get-Item "$mpc\MPCVR\MpcVideoRenderer64.ax").Length -gt 100000) '6. Renderer wieder ersetzt'
+    Check ((LogLines) -like '*veraenderte Dateien: MpcVideoRenderer64.ax').Count '6. Log: veränderte Datei'
+
+    # 7. Schreibgeschützter Renderer: trotzdem ersetzen, und die schreibgeschützte Sicherung blockiert den nächsten Lauf nicht
+    Set-ItemProperty "$mpc\MPCVR\MpcVideoRenderer64.ax" IsReadOnly $true
+    Set-Content "$dir\version.txt" 'MPCVR-Plus-0.2'
+    Check ((Run-Update) -eq 0) '7. Exit-Code 0 mit schreibgeschütztem Renderer'
+    Set-Content "$dir\version.txt" 'MPCVR-Plus-0.3'
+    Check ((Run-Update) -eq 0) '7. Exit-Code 0 beim nächsten Lauf'
+    Check ((LogLines)[-1] -like "*$tag installiert (vorher: MPCVR-Plus-0.3)") '7. Log: installiert'
 
     # 5. MPC-HC starten: Argumente kommen unverändert an
     $args5 = @('C:\Filme\a b.mkv', '/play', 'x"y')

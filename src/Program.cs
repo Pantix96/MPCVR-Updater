@@ -83,21 +83,27 @@ static class Program
 
     // ---------- MPC-HC starten ----------
 
+    // Der Player startet immer, auch wenn Update oder Reparatur scheitern. Der Arbeitsordner bleibt der des Aufrufers,
+    // damit relative Argumente einer Verknüpfung ("Ausführen in") weiter stimmen.
     static void Launch(string[] args)
     {
-        try { RunUpdateTask(); }
-        catch { }  // Der Player startet immer, auch wenn das Update nicht laufen kann.
-        var psi = new ProcessStartInfo(MpcExe(MpcDir), string.Join(" ", args.Select(a => Quote(a))));
+        dynamic task = null;
+        try { task = Scheduler().GetFolder("\\").GetTask(TaskName); task.Run(null); }
+        catch { task = null; }
+        try { RepairUserLinks(); }  // ohne Admin-Rechte, während die Aufgabe läuft
+        catch { }
+        try { if (task != null) WaitForTask(task); }
+        catch { }
+        var psi = new ProcessStartInfo(MpcExe(MpcDir), MpcArgs(args));
         psi.UseShellExecute = false;
-        psi.WorkingDirectory = MpcDir;
         Process.Start(psi);
     }
 
-    // Startet die Update-Aufgabe und wartet höchstens 30 s: bis zu 2 s, bis sie läuft, dann bis sie fertig ist.
-    static void RunUpdateTask()
+    static string MpcArgs(string[] args) { return string.Join(" ", args.Select(a => Quote(a))); }
+
+    // Wartet höchstens 30 s auf die gestartete Aufgabe: bis zu 2 s, bis sie läuft, dann bis sie fertig ist.
+    static void WaitForTask(dynamic task)
     {
-        dynamic task = Scheduler().GetFolder("\\").GetTask(TaskName);
-        task.Run(null);
         bool seen = false;
         for (int i = 0; i < 150; i++)
         {
@@ -135,7 +141,7 @@ static class Program
         string work = Path.Combine(Dir, "work");
         string backup = Path.Combine(Dir, "backup");
 
-        if (IsInstalled) RepairLinks();
+        if (IsInstalled) RepairCommonLinks();
 
         try
         {
@@ -147,11 +153,16 @@ static class Program
             string branch = release["target_commitish"] as string;
             if (branch != Branch) { Log(tag + " ignoriert: Branch " + branch); return 0; }
 
-            string installed = File.Exists(stateFile) ? (File.ReadAllLines(stateFile).FirstOrDefault() ?? "").Trim() : "";
+            // version.txt: erste Zeile das Release, danach "<SHA-256> <Datei>" je installierter Datei
+            string[] state = File.Exists(stateFile) ? File.ReadAllLines(stateFile) : new string[0];
+            string installed = state.Length > 0 ? state[0].Trim() : "";
             // Fehlt eine Datei (z. B. vom Virenscanner entfernt), trotz gleicher Version neu installieren.
             string[] missing = Files.Where(f => !File.Exists(Path.Combine(target, f))).ToArray();
-            if (installed == tag && missing.Length == 0) return 0;
+            // Ein Setup von MPC-HC legt seinen eigenen Renderer darüber: geänderte Dateien ebenfalls neu installieren.
+            string[] changed = ChangedFiles(state, target).Except(missing).ToArray();
+            if (installed == tag && missing.Length == 0 && changed.Length == 0) return 0;
             if (missing.Length > 0) Log(tag + " fehlende Dateien: " + string.Join(", ", missing));
+            if (changed.Length > 0) Log(tag + " veraenderte Dateien: " + string.Join(", ", changed));
 
             // Eine laufende Instanz sperrt den Renderer: beim nächsten Start erneut versuchen.
             if (Process.GetProcessesByName("mpc-hc64").Length > 0) { Log(tag + " verfuegbar, MPC-HC laeuft: verschoben"); return 0; }
@@ -185,7 +196,12 @@ static class Program
                     entry.ExtractToFile(dest);
                 }
 
-            if (Directory.Exists(backup)) Directory.Delete(backup, true);
+            // Schreibgeschützte Dateien wie Copy-Item -Force der Vorgängerversion behandeln
+            if (Directory.Exists(backup))
+            {
+                foreach (string f in Directory.GetFiles(backup, "*", SearchOption.AllDirectories)) Unlock(f);
+                Directory.Delete(backup, true);
+            }
             foreach (string f in Files)
             {
                 string old = Path.Combine(target, f);
@@ -193,6 +209,7 @@ static class Program
                 string dest = Path.Combine(backup, f);
                 Directory.CreateDirectory(Path.GetDirectoryName(dest));
                 File.Copy(old, dest);
+                Unlock(dest);
             }
 
             try
@@ -201,6 +218,7 @@ static class Program
                 {
                     string dest = Path.Combine(target, f);
                     Directory.CreateDirectory(Path.GetDirectoryName(dest));
+                    Unlock(dest);
                     File.Copy(Path.Combine(unpacked, f), dest, true);
                 }
             }
@@ -215,9 +233,12 @@ static class Program
                 throw;
             }
 
-            File.WriteAllText(stateFile, tag + "\r\n");
-            Directory.Delete(work, true);
+            File.WriteAllLines(stateFile, new[] { tag }.Concat(Files.Select(f => Sha256(Path.Combine(target, f)) + " " + f)));
             Log(tag + " installiert (vorher: " + installed + ")");
+            // Aufräumen nach der Installation: ein Virenscanner kann die frischen Dateien kurz sperren, der nächste Lauf löscht sie
+            try { Directory.Delete(work, true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
             return 0;
         }
         catch (Exception ex)
@@ -227,18 +248,42 @@ static class Program
         }
     }
 
+    // Dateien, deren Prüfsumme nicht mehr der in version.txt eingetragenen entspricht. Ohne Einträge (alte version.txt): keine.
+    static IEnumerable<string> ChangedFiles(string[] state, string target)
+    {
+        foreach (string line in state.Skip(1))
+        {
+            string[] p = line.Split(new[] { ' ' }, 2);
+            if (p.Length != 2 || !Files.Contains(p[1])) continue;
+            string f = Path.Combine(target, p[1]);
+            if (File.Exists(f) && !string.Equals(Sha256(f), p[0], StringComparison.OrdinalIgnoreCase)) yield return p[1];
+        }
+    }
+
+    static void Unlock(string file)
+    {
+        if (File.Exists(file)) File.SetAttributes(file, File.GetAttributes(file) & ~FileAttributes.ReadOnly);
+    }
+
     // Ein Update von MPC-HC stellt Verknüpfungen wieder direkt auf mpc-hc64.exe: zurück auf den Updater.
-    // Die Aufgabe läuft als der eingerichtete Benutzer, daher treffen Desktop und HKCU dessen Profil.
-    static void RepairLinks()
+    // Mit Admin-Rechten nur die Ordner für alle Benutzer, die nur Admins ändern können. Desktop, Startmenü und
+    // "Öffnen mit" des Benutzers repariert der Start ohne Admin-Rechte (RepairUserLinks).
+    static void RepairCommonLinks()
     {
         try
         {
             string mpc = MpcExe(MpcDir);
-            int n = Relink(UserLinks().Concat(CommonLinks()), mpc, Self, mpc);
-            if (OpenWithPointsTo(mpc)) { SetOpenWith(Self, false); n++; }
+            int n = Relink(CommonLinks(), mpc, Self, mpc);
             if (n > 0) Log("Verknuepfungen wieder auf den Updater gestellt: " + n);
         }
         catch (Exception ex) { Log("FEHLER Verknuepfungen: " + ex.Message); }
+    }
+
+    static void RepairUserLinks()
+    {
+        string mpc = MpcExe(MpcDir);
+        if (OpenWithPointsTo(mpc)) SetOpenWith(Self, false);
+        Relink(UserLinks(), mpc, Self, mpc);
     }
 
     static HttpWebResponse Request(string url, int timeoutMs)
@@ -275,6 +320,7 @@ static class Program
     // Wie Add-Content in der Vorgängerversion: ANSI, damit das bestehende Log einheitlich bleibt.
     static void Log(string msg)
     {
+        if (!IsInstalled) return;  // kein update.log neben einer heruntergeladenen Exe
         try { File.AppendAllText(Path.Combine(Dir, "update.log"), DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + msg + "\r\n", Encoding.Default); }
         catch { }
     }
@@ -287,6 +333,11 @@ static class Program
         mpcDir = Path.GetFullPath(mpcDir ?? (IsInstalled ? MpcDir : Path.Combine(programFiles, "MPC-HC"))).TrimEnd('\\');
         if (!File.Exists(MpcExe(mpcDir)))
             throw new Exception("mpc-hc64.exe nicht gefunden in " + mpcDir + ".\nOrdner angeben: MPCVR-Updater.exe --install \"<MPC-HC-Ordner>\"");
+        // Die Aufgabe läuft als dieser Benutzer mit dessen höchsten Rechten. Ein Standardkonto bekommt keine Admin-Rechte,
+        // dann könnte kein Update je in den Programmordner schreiben.
+        if (!IsAdminAccount())
+            throw new Exception("Dieses Windows-Konto ist kein Administrator. Der Updater braucht ein Administrator-Konto, " +
+                "weil er den Renderer in " + mpcDir + " ersetzt.");
         string ask = "MPCVR-Updater für " + mpcDir + " einrichten?\n\n" +
             "MPC-HC startet dann über den Updater: Er prüft vorher auf ein neues MPCVR-Plus-Release (Branch " + Branch + ") und installiert es.\n" +
             "Dafür fragt Windows einmal nach Administratorrechten.";
@@ -295,8 +346,8 @@ static class Program
         // Erst der erhöhte Teil (Programmordner, Aufgabe, Verknüpfungen für alle), dann der des angemeldeten Benutzers.
         if (RunElevated("--install-system " + Quote(mpcDir) + " " + Quote(WindowsIdentity.GetCurrent().Name)) != 0) return 1;
         string exe = InstalledExe(mpcDir), mpc = MpcExe(mpcDir);
-        Relink(UserLinks(), mpc, exe, mpc);
         SetOpenWith(exe, true);
+        Relink(UserLinks(), mpc, exe, mpc);
         MessageBox.Show("Eingerichtet. Starte MPC-HC wie gewohnt.\n\nUpdater: " + exe + "\nLog: " + Path.Combine(Path.GetDirectoryName(exe), "update.log"),
             Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
         return 0;
@@ -422,14 +473,16 @@ static class Program
         dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
         int n = 0;
         foreach (string f in links)
-        {
-            dynamic lnk = shell.CreateShortcut(f);
-            if (!SamePath((string)lnk.TargetPath, from)) continue;
-            lnk.TargetPath = to;
-            if (((string)lnk.IconLocation).StartsWith(",")) lnk.IconLocation = icon + ",0";  // kein eigenes Symbol: das von MPC-HC behalten
-            lnk.Save();
-            n++;
-        }
+            try  // eine Verknüpfung, die sich nicht speichern lässt, hält die anderen nicht auf
+            {
+                dynamic lnk = shell.CreateShortcut(f);
+                if (!SamePath((string)lnk.TargetPath, from)) continue;
+                lnk.TargetPath = to;
+                if (((string)lnk.IconLocation).StartsWith(",")) lnk.IconLocation = icon + ",0";  // kein eigenes Symbol: das von MPC-HC behalten
+                lnk.Save();
+                n++;
+            }
+            catch (Exception ex) { Log("FEHLER Verknuepfung " + f + ": " + ex.Message); }
         return n;
     }
 
@@ -466,6 +519,18 @@ static class Program
     [DllImport("kernel32.dll")]
     static extern IntPtr LocalFree(IntPtr mem);
 
+    // Administrator-Konto, auch wenn dieser Prozess wegen UAC ohne Admin-Rechte läuft (geteiltes Token)
+    static bool IsAdminAccount()
+    {
+        var id = WindowsIdentity.GetCurrent();
+        if (new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator)) return true;
+        int type, size;
+        return GetTokenInformation(id.Token, 18, out type, 4, out size) && type == 3;  // 18 = TokenElevationType, 3 = Limited
+    }
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool GetTokenInformation(IntPtr token, int infoClass, out int info, int length, out int returned);
+
     static string[] SplitArgs(string cmdLine)
     {
         int argc;
@@ -480,8 +545,8 @@ static class Program
         Action<bool, string> check = (ok, what) => { if (!ok) { failed++; Console.Error.WriteLine("FEHLER: " + what); } };
 
         string[] samples = { @"C:\Filme\a b.mkv", "/play", "", @"C:\x y\", "a\"b", @"a\\""b c", @"\\server\share\f.mkv", "tab\there", @"C:\ä ö\ü.mp4", @"x\" };
-        string[] parsed = SplitArgs("prog.exe " + string.Join(" ", samples.Select(a => Quote(a))));
-        check(parsed.Skip(1).SequenceEqual(samples), "Quote: " + string.Join(" | ", parsed.Skip(1)));
+        string[] parsed = SplitArgs("prog.exe " + MpcArgs(samples));
+        check(parsed.Skip(1).SequenceEqual(samples), "MpcArgs: " + string.Join(" | ", parsed.Skip(1)));
 
         var doc = new XmlDocument();
         doc.LoadXml(TaskXml(@"C:\Program Files\MPC-HC\MPCVR-Updater\MPCVR-Updater.exe", "PC\\Nutzer & <Test>", new DateTime(2026, 12, 8)));
@@ -511,6 +576,20 @@ static class Program
             check(((string)la.IconLocation).StartsWith(mpc, StringComparison.OrdinalIgnoreCase), "Relink: Symbol " + (string)la.IconLocation);
             check(SamePath((string)lb.TargetPath, other), "Relink: fremde Verknüpfung unverändert");
             check(Relink(new[] { a, b }, upd, mpc, mpc) == 1 && SamePath((string)shell.CreateShortcut(a).TargetPath, mpc), "Relink: zurück");
+            string c = make("c.lnk", mpc, "");
+            File.SetAttributes(a, FileAttributes.ReadOnly);
+            check(Relink(new[] { a, c }, mpc, upd, mpc) == 1 && SamePath((string)shell.CreateShortcut(c).TargetPath, upd), "Relink: schreibgeschützte Verknüpfung übersprungen");
+            File.SetAttributes(a, FileAttributes.Normal);
+
+            string mpcvr = Path.Combine(tmp, "MPCVR");
+            Directory.CreateDirectory(Path.Combine(mpcvr, "dlss"));
+            File.WriteAllText(Path.Combine(mpcvr, Files[0]), "plus");
+            File.WriteAllText(Path.Combine(mpcvr, Files[1]), "dll");
+            string[] state = new[] { "MPCVR-Plus-9" }.Concat(Files.Select(f => Sha256(Path.Combine(mpcvr, f)) + " " + f)).ToArray();
+            check(!ChangedFiles(state, mpcvr).Any(), "ChangedFiles: unverändert");
+            check(!ChangedFiles(new[] { "MPCVR-Plus-9" }, mpcvr).Any(), "ChangedFiles: alte version.txt");
+            File.WriteAllText(Path.Combine(mpcvr, Files[0]), "stock");
+            check(ChangedFiles(state, mpcvr).SequenceEqual(new[] { Files[0] }), "ChangedFiles: Renderer ersetzt");
         }
         finally { Directory.Delete(tmp, true); }
 
