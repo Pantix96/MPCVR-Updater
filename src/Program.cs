@@ -364,13 +364,14 @@ static class Program
         string exe = InstalledExe(mpcDir), dir = Path.GetDirectoryName(exe);
         Directory.CreateDirectory(dir);
         if (!string.Equals(Self, exe, StringComparison.OrdinalIgnoreCase)) File.Copy(Self, exe, true);
+        RegisterTask(TaskName, TaskXml(exe, user, DateTime.Today));
+        Relink(CommonLinks(), MpcExe(mpcDir), exe, MpcExe(mpcDir));
+        // Erst wenn die neue Aufgabe steht: die alten Skripte, auf die die alte Aufgabe zeigte, entfernen
         foreach (string s in OldScripts)
         {
             string f = Path.Combine(dir, s);
             if (File.Exists(f)) File.Delete(f);
         }
-        Scheduler().GetFolder("\\").RegisterTask(TaskName, TaskXml(exe, user, DateTime.Today), 6, null, null, 3, null);  // 6 = anlegen oder ersetzen, 3 = interaktiv
-        Relink(CommonLinks(), MpcExe(mpcDir), exe, MpcExe(mpcDir));
         return 0;
     }
 
@@ -422,6 +423,11 @@ static class Program
         }
         p.WaitForExit();
         return p.ExitCode;
+    }
+
+    static void RegisterTask(string name, string xml)
+    {
+        Scheduler().GetFolder("\\").RegisterTask(name, xml, 6, null, null, 3, null);  // 6 = anlegen oder ersetzen, 3 = interaktiv
     }
 
     static dynamic Scheduler()
