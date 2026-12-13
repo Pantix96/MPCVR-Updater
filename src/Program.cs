@@ -203,7 +203,10 @@ static class Program
             string[] missing = Files.Where(f => !File.Exists(Path.Combine(target, f))).ToArray();
             // Ein Setup von MPC-HC legt seinen eigenen Renderer darüber: geänderte Dateien ebenfalls neu installieren.
             string[] changed = ChangedFiles(state, target).Except(missing).ToArray();
-            if (installed == tag && missing.Length == 0 && changed.Length == 0) return 0;
+            // Als SYSTEM: Dateien, die ein Nicht-Admin ändern darf, einmal neu installieren, damit sie Admin-Rechte bekommen.
+            string[] open = system ? Files.Except(missing).Where(f => !AdminOnly(Path.Combine(target, f), MpcDir)).ToArray() : new string[0];
+            if (installed == tag && missing.Length == 0 && changed.Length == 0 && open.Length == 0) return 0;
+            if (open.Length > 0) Log(tag + L(" Dateien, die Nicht-Admins ändern dürfen: ", " files non-administrators can change: ") + string.Join(", ", open));
             if (missing.Length > 0) Log(tag + L(" fehlende Dateien: ", " missing files: ") + string.Join(", ", missing));
             if (changed.Length > 0) Log(tag + L(" veränderte Dateien: ", " changed files: ") + string.Join(", ", changed));
 
@@ -274,8 +277,7 @@ static class Program
                 {
                     string dest = Path.Combine(target, f);
                     Directory.CreateDirectory(Path.GetDirectoryName(dest));
-                    Unlock(dest);
-                    File.Copy(Path.Combine(unpacked, f), dest, true);
+                    Replace(Path.Combine(unpacked, f), dest, system);
                 }
             }
             catch
@@ -283,7 +285,7 @@ static class Program
                 foreach (string f in Files)
                 {
                     string saved = Path.Combine(backup, f);
-                    try { if (File.Exists(saved)) File.Copy(saved, Path.Combine(target, f), true); }
+                    try { if (File.Exists(saved)) Replace(saved, Path.Combine(target, f), system); }
                     catch { }  // der ursprüngliche Fehler zählt
                 }
                 throw;
@@ -325,6 +327,15 @@ static class Program
             catch (Exception) { }
             finally { p.Dispose(); }
         return false;
+    }
+
+    // Kopiert über dest. Beim Überschreiben behält eine Datei Besitzer und Rechte: Darf ein Nicht-Admin sie ändern
+    // (oder ist sie ein Link), löscht SYSTEM sie vorher, damit die neue die Rechte des Admin-Ordners erbt.
+    static void Replace(string src, string dest, bool system)
+    {
+        Unlock(dest);
+        if (system && File.Exists(dest) && !AdminOnly(dest, MpcDir)) File.Delete(dest);
+        File.Copy(src, dest, true);
     }
 
     static void Unlock(string file)
@@ -570,8 +581,8 @@ static class Program
                     "You cannot write to " + mpcDir + " without administrator rights, but other accounts can. " +
                     "An updater with administrator rights would be a security risk there.\n\nPut MPC-HC under C:\\Program Files " +
                     "or in a folder you can write to."));
-            // Die Aufgabe läuft als dieser Benutzer mit dessen höchsten Rechten. Ein Standardkonto bekommt keine Admin-Rechte,
-            // dann könnte kein Update je in den Programmordner schreiben.
+            // Einrichten mit Admin-Rechten nur von einem Administrator-Konto aus: Mit fremden Admin-Zugangsdaten (Standardkonto)
+            // gehörte das Token des erhöhten Teils einem anderen Benutzer, und Anmelde-Auslöser und Startrecht stimmten nicht.
             if (admin && !IsAdminAccount())
                 throw new Exception(L("Dieses Windows-Konto ist kein Administrator. Der Updater braucht ein Administrator-Konto, " +
                     "weil in " + mpcDir + " nur Administratoren schreiben dürfen.",
@@ -729,10 +740,11 @@ static class Program
 
     // 6 = anlegen oder ersetzen. admin: als SYSTEM (5 = Dienstkonto), damit nichts aus dem Profil des Benutzers
     // (Umgebungsvariablen wie COR_PROFILER, Zertifikate, Proxy) in den Prozess mit Admin-Rechten gelangt.
-    // Der Benutzer darf die Aufgabe nur lesen und starten (GRGX), nicht ändern. Sonst: als der Benutzer, interaktiv (3).
+    // Der Benutzer darf die Aufgabe nur lesen und starten (FRFX, wie bei Windows' eigenen Aufgaben), nicht ändern.
+    // Sonst: als der Benutzer, interaktiv (3).
     static void RegisterTask(string name, string xml, bool admin, string userSid)
     {
-        if (admin) Scheduler().GetFolder("\\").RegisterTask(name, xml, 6, null, null, 5, "D:(A;;FA;;;BA)(A;;FA;;;SY)(A;;GRGX;;;" + userSid + ")");
+        if (admin) Scheduler().GetFolder("\\").RegisterTask(name, xml, 6, "S-1-5-18", null, 5, "D:(A;;FA;;;BA)(A;;FA;;;SY)(A;;FRFX;;;" + userSid + ")");
         else Scheduler().GetFolder("\\").RegisterTask(name, xml, 6, null, null, 3, null);
     }
 
