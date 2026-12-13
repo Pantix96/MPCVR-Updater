@@ -26,8 +26,8 @@ using System.Xml;
 using Microsoft.Win32;
 
 [assembly: AssemblyTitle("MPCVR-Updater")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.1.1.0")]
+[assembly: AssemblyFileVersion("1.1.1.0")]
 
 static class Program
 {
@@ -744,7 +744,13 @@ static class Program
     // Sonst: als der Benutzer, interaktiv (3).
     static void RegisterTask(string name, string xml, bool admin, string userSid)
     {
-        if (admin) Scheduler().GetFolder("\\").RegisterTask(name, xml, 6, "S-1-5-18", null, 5, "D:(A;;FA;;;BA)(A;;FA;;;SY)(A;;FRFX;;;" + userSid + ")");
+        if (admin)
+        {
+            string sddl = "D:(A;;FA;;;BA)(A;;FA;;;SY)(A;;FRFX;;;" + userSid + ")";
+            dynamic task = Scheduler().GetFolder("\\").RegisterTask(name, xml, 6, "S-1-5-18", null, 5, sddl);
+            // Beim Ändern einer bestehenden Aufgabe behält Windows deren alte Rechte; ohne FRFX könnte der Benutzer sie nicht starten
+            task.SetSecurityDescriptor(sddl, 0);
+        }
         else Scheduler().GetFolder("\\").RegisterTask(name, xml, 6, null, null, 3, null);
     }
 
