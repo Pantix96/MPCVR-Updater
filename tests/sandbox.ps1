@@ -1,4 +1,4 @@
-﻿# Prüft --update und den Start von MPC-HC in einem Wegwerf-Ordner mit dem echten neuesten Release (braucht Netz, 8 GitHub-API-Abfragen).
+﻿# Prüft --update und den Start von MPC-HC in einem Wegwerf-Ordner mit dem echten neuesten Release (braucht Netz, 9 GitHub-API-Abfragen).
 param([string]$Exe = (Join-Path $PSScriptRoot '..\MPCVR-Updater.exe'))
 # Nebenwirkung: Der Start-Test stößt die eingerichtete Aufgabe "MPCVR-Plus Update" an, wie jeder Start von MPC-HC.
 $ErrorActionPreference = 'Stop'
@@ -10,6 +10,7 @@ $mpc = Join-Path $root 'MPC-HC'
 $dir = Join-Path $mpc 'MPCVR-Updater'
 New-Item -ItemType Directory $dir | Out-Null
 Copy-Item $exe "$dir\MPCVR-Updater.exe"
+Set-Content "$dir\language.txt" 'de'
 
 # Ersatz für mpc-hc64.exe: schreibt seine Argumente, eins pro Zeile, in args.txt
 $fake = 'class P { static void Main(string[] a) { System.IO.File.WriteAllLines(System.IO.Path.Combine(System.AppDomain.CurrentDomain.BaseDirectory, "args.txt"), a); } }'
@@ -62,7 +63,7 @@ try {
     Set-Content "$mpc\MPCVR\MpcVideoRenderer64.ax" 'stock'
     Check ((Run-Update) -eq 0) '6. Exit-Code 0'
     Check ((Get-Item "$mpc\MPCVR\MpcVideoRenderer64.ax").Length -gt 100000) '6. Renderer wieder ersetzt'
-    Check ((LogLines) -like '*veraenderte Dateien: MpcVideoRenderer64.ax').Count '6. Log: veränderte Datei'
+    Check ((LogLines) -like '*veränderte Dateien: MpcVideoRenderer64.ax').Count '6. Log: veränderte Datei'
 
     # 7. Schreibgeschützter Renderer: trotzdem ersetzen, und die schreibgeschützte Sicherung blockiert den nächsten Lauf nicht
     Set-ItemProperty "$mpc\MPCVR\MpcVideoRenderer64.ax" IsReadOnly $true
@@ -71,6 +72,13 @@ try {
     Set-Content "$dir\version.txt" 'MPCVR-Plus-0.3'
     Check ((Run-Update) -eq 0) '7. Exit-Code 0 beim nächsten Lauf'
     Check ((LogLines)[-1] -like "*$tag installiert (vorher: MPCVR-Plus-0.3)") '7. Log: installiert'
+
+    # 8. Englisch gewählt: Log auf Englisch
+    Set-Content "$dir\language.txt" 'en'
+    Remove-Item "$mpc\MPCVR\dlss\nvngx.dll"
+    Check ((Run-Update) -eq 0) '8. Exit-Code 0'
+    Check ((LogLines) -like '*missing files: dlss\nvngx.dll').Count '8. Log: missing files'
+    Check ((LogLines)[-1] -like "*$tag installed (before: $tag)") '8. Log: installed'
 
     # 5. MPC-HC starten: Argumente kommen unverändert an
     $args5 = @('C:\Filme\a b.mkv', '/play', 'x"y')
