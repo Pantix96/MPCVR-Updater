@@ -76,4 +76,4 @@ The C# compiler that ships with Windows builds the updater, so you do not need a
 
 ## License and liability
 
-For personal use. The updater downloads files from the HumbleUser33/MPCVR-Plus repository, and whether you trust those files is your call.
+MIT license, see [LICENSE](LICENSE). Security problems: see [SECURITY.md](SECURITY.md). The updater downloads files from the HumbleUser33/MPCVR-Plus repository, and whether you trust those files is your call.

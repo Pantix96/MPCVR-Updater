@@ -76,4 +76,4 @@ Gebaut wird mit dem C#-Compiler, der in Windows enthalten ist. Ein .NET SDK brau
 
 ## Lizenz und Haftung
 
-Für den eigenen Gebrauch. Der Updater lädt Dateien aus dem Repository HumbleUser33/MPCVR-Plus. Ob diese Dateien vertrauenswürdig sind, entscheidest du mit der Wahl dieses Repos.
+MIT-Lizenz, siehe [LICENSE](LICENSE). Sicherheitsprobleme: siehe [SECURITY.md](SECURITY.md). Der Updater lädt Dateien aus dem Repository HumbleUser33/MPCVR-Plus. Ob diese Dateien vertrauenswürdig sind, entscheidest du mit der Wahl dieses Repos.
