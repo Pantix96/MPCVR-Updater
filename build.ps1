@@ -6,7 +6,7 @@ $net = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
 $refs = 'System.Web.Extensions.dll', 'System.IO.Compression.dll', 'System.IO.Compression.FileSystem.dll', 'System.Windows.Forms.dll',
     'System.Xml.dll', 'System.Drawing.dll', 'System.Core.dll', 'Microsoft.CSharp.dll' | ForEach-Object { "/r:`"$net\$_`"" }
 
-& "$net\csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 $refs /out:MPCVR-Updater.exe src\*.cs
+& "$net\csc.exe" /nologo /target:winexe /platform:x64 /highentropyva+ /optimize+ /codepage:65001 $refs /out:MPCVR-Updater.exe src\*.cs
 if ($LASTEXITCODE) { throw "Compiler-Code $LASTEXITCODE" }
 
 # Eine Fenster-exe muss mit -Wait gestartet werden, sonst wartet PowerShell nicht auf den Exit-Code.

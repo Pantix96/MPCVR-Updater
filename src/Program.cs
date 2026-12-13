@@ -84,7 +84,7 @@ static class Program
                 case "--update": return Update();
                 case "--install": return Install(args.Length > 1 ? args[1] : null);
                 case "--uninstall": return Uninstall();
-                case "--install-system": return InstallSystem(args[1], args[2], args.Length > 3 ? args[3] : "de");
+                case "--install-system": return InstallSystem(args[1], args.Length > 2 ? args[2] : "de");
                 case "--uninstall-system": return UninstallSystem();
                 case "--selftest": return SelfTest();
             }
@@ -100,7 +100,9 @@ static class Program
         }
         catch (Exception ex)
         {
-            MessageBox.Show(ex.Message, Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            // Die Aufgabe läuft als SYSTEM ohne Bildschirm: ein Meldungsfenster bliebe dort bis zum Zeitlimit hängen.
+            if (mode == "--update") Log(L("FEHLER: ", "ERROR: ") + ex.Message);
+            else MessageBox.Show(ex.Message, Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
     }
@@ -112,7 +114,13 @@ static class Program
     static void Launch(string[] args)
     {
         dynamic task = null;
-        try { task = Scheduler().GetFolder("\\").GetTask(TaskName); task.Run(null); }
+        try
+        {
+            task = Scheduler().GetFolder("\\").GetTask(TaskName);
+            // Nur die eigene Aufgabe anstoßen, keine gleichnamige, die jemand anderes angelegt hat
+            if (SamePath(((string)task.Definition.Actions.Item(1).Path).Trim('"'), Self)) task.Run(null);
+            else task = null;
+        }
         catch { task = null; }
         try { RepairUserLinks(); }  // ohne Admin-Rechte, während die Aufgabe läuft
         catch { }
@@ -164,20 +172,23 @@ static class Program
         string stateFile = Path.Combine(Dir, "version.txt");
         string work = Path.Combine(Dir, "work");
         string backup = Path.Combine(Dir, "backup");
-        bool elevated = IsElevated();
+        if (!IsInstalled) return 1;  // nur die eingerichtete Exe aktualisiert, nie eine heruntergeladene
+        // Mit Admin-Rechten läuft nur die Aufgabe einer Einrichtung im Admin-Ordner, und zwar als SYSTEM.
+        bool system = WindowsIdentity.GetCurrent().IsSystem;
 
-        if (IsInstalled && elevated) RepairCommonLinks();
+        if (system) RepairCommonLinks();
 
         try
         {
-            // Mit Admin-Rechten nur dort schreiben, wo kein Nicht-Admin etwas umbiegen kann (z. B. per Verzeichnis-Junction).
-            if (elevated)
+            // Als SYSTEM nur dort schreiben, wo kein Nicht-Admin etwas umbiegen kann (z. B. per Verzeichnis-Junction).
+            if (system)
                 foreach (string p in new[] { Self, target, Path.Combine(target, "dlss") })
                     if ((p == Self || Directory.Exists(p)) && !AdminOnly(p, MpcDir))
                         throw new Exception(L("nicht nur für Administratoren beschreibbar, Update abgebrochen: ",
                             "writable by non-administrators, update stopped: ") + p);
 
-            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)12288;  // 12288 = TLS 1.3
+            ServicePointManager.CheckCertificateRevocationList = true;
             var json = new JavaScriptSerializer();
             json.MaxJsonLength = int.MaxValue;
             var release = json.Deserialize<Dictionary<string, object>>(Get(Api));
@@ -197,7 +208,7 @@ static class Program
             if (changed.Length > 0) Log(tag + L(" veränderte Dateien: ", " changed files: ") + string.Join(", ", changed));
 
             // Eine laufende Instanz sperrt den Renderer: beim nächsten Start erneut versuchen.
-            if (Process.GetProcessesByName("mpc-hc64").Length > 0)
+            if (MpcRunning())
             {
                 Log(tag + L(" verfügbar, MPC-HC läuft: verschoben", " available, MPC-HC is running: postponed"));
                 return 0;
@@ -209,19 +220,27 @@ static class Program
             if (digest == null || !digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
                 throw new Exception(tag + L(" hat kein Zip mit SHA-256-Prüfsumme", " has no zip with a SHA-256 checksum"));
 
+            string url = asset["browser_download_url"] as string;
+            if (url == null || !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                throw new Exception(tag + L(" hat keine HTTPS-Adresse zum Herunterladen", " has no HTTPS download address"));
             if (Directory.Exists(work)) Directory.Delete(work, true);
             Directory.CreateDirectory(work);
             string zip = Path.Combine(work, "release.zip");
-            Download((string)asset["browser_download_url"], zip);
+            Download(url, zip);
 
+            // Prüfen und auspacken aus demselben offenen Datenstrom, den niemand zwischendurch ändern kann
             string expected = digest.Substring("sha256:".Length);
-            string actual = Sha256(zip);
-            if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
-                throw new Exception(tag + L(" Prüfsumme falsch: ", " checksum mismatch: ") + actual + L(" statt ", " instead of ") + expected);
-
-            // Nur die benötigten Einträge auspacken, unter festen Namen
             string unpacked = Path.Combine(work, "x");
-            using (var archive = ZipFile.OpenRead(zip))
+            using (var stream = new FileStream(zip, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                string actual;
+                using (var sha = SHA256.Create()) actual = BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "");
+                if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
+                    throw new Exception(tag + L(" Prüfsumme falsch: ", " checksum mismatch: ") + actual + L(" statt ", " instead of ") + expected);
+                stream.Position = 0;
+
+                // Nur die benötigten Einträge auspacken, unter festen Namen
+                using (var archive = new ZipArchive(stream, ZipArchiveMode.Read, true))
                 foreach (string f in Files)
                 {
                     string name = f.Replace('\\', '/');
@@ -231,6 +250,7 @@ static class Program
                     Directory.CreateDirectory(Path.GetDirectoryName(dest));
                     entry.ExtractToFile(dest);
                 }
+            }
 
             // Schreibgeschützte Dateien wie Copy-Item -Force der Vorgängerversion behandeln
             if (Directory.Exists(backup))
@@ -296,13 +316,25 @@ static class Program
         }
     }
 
+    // Läuft genau dieses MPC-HC? Nur dieses sperrt den Renderer; ein anderes (z. B. portables) MPC-HC verschiebt nichts.
+    // Prozesse, deren Pfad sich nicht lesen lässt, zählen nicht: ist der Renderer doch gesperrt, spielt das Kopieren die Sicherung zurück.
+    static bool MpcRunning()
+    {
+        foreach (var p in Process.GetProcessesByName("mpc-hc64"))
+            try { if (SamePath(p.MainModule.FileName, MpcExe(MpcDir))) return true; }
+            catch (Exception) { }
+            finally { p.Dispose(); }
+        return false;
+    }
+
     static void Unlock(string file)
     {
         if (File.Exists(file)) File.SetAttributes(file, File.GetAttributes(file) & ~FileAttributes.ReadOnly);
     }
 
     // Ein Update von MPC-HC stellt Verknüpfungen wieder direkt auf mpc-hc64.exe: zurück auf den Updater.
-    // Mit Admin-Rechten nur die Ordner für alle Benutzer, die nur Admins ändern können. Desktop, Startmenü und
+    // Als SYSTEM nur die Ordner für alle Benutzer: Darin dürfen Nicht-Admins unter Windows nichts anlegen oder ändern,
+    // höchstens löschen (Windows gibt dem Hauptkonto dort ein Löschrecht). Desktop, Startmenü und
     // "Öffnen mit" des Benutzers repariert der Start ohne Admin-Rechte (RepairUserLinks).
     static void RepairCommonLinks()
     {
@@ -436,29 +468,38 @@ static class Program
 
     // true, wenn nur Administratoren path verändern können: path und alle Ordner bis mpcDir gegen jedes Schreiben,
     // die Ordner darüber gegen Löschen, Umbenennen und Rechteänderung. Besitzer müssen Administratoren sein,
-    // weil ein Besitzer die Rechte immer ändern darf. Ohne Rechteliste (FAT, exFAT) oder bei Lesefehlern: false.
-    static bool AdminOnly(string path, string mpcDir)
+    // weil ein Besitzer die Rechte immer ändern darf. Innerhalb von mpcDir zählen auch vererbbare Einträge, weil
+    // Update dort neue Ordner und Dateien anlegt; CREATOR OWNER erbt dabei nur der Ersteller (ein Admin oder SYSTEM).
+    // false ohne Rechteliste (FAT, exFAT), bei Netzwerk- und Wechsellaufwerken, bei Junctions und Symlinks
+    // (deren eigene Rechte sagen nichts über das Ziel) und bei Lesefehlern.
+    // alsoTrusted: eine weitere SID, die schreiben darf (für die Einrichtung ohne Admin-Rechte: der Benutzer selbst).
+    static bool AdminOnly(string path, string mpcDir, string alsoTrusted = null)
     {
+        Func<SecurityIdentifier, bool> trusted = s => AdminSids.Contains(s.Value) || s.Value == alsoTrusted;
         try
         {
             mpcDir = Path.GetFullPath(mpcDir).TrimEnd('\\');
+            string root = Path.GetPathRoot(Path.GetFullPath(path));
+            if (root.StartsWith(@"\\") || new DriveInfo(root).DriveType != DriveType.Fixed) return false;
             FileSystemInfo item = File.Exists(path) ? (FileSystemInfo)new FileInfo(path) : new DirectoryInfo(path);
             while (item != null)
             {
+                if ((item.Attributes & FileAttributes.ReparsePoint) != 0) return false;
                 string full = item.FullName.TrimEnd('\\');
                 bool inside = string.Equals(full, mpcDir, StringComparison.OrdinalIgnoreCase) ||
                     full.StartsWith(mpcDir + "\\", StringComparison.OrdinalIgnoreCase);
                 FileSystemSecurity acl = item is FileInfo ? (FileSystemSecurity)((FileInfo)item).GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner)
                     : ((DirectoryInfo)item).GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
                 var sd = new RawSecurityDescriptor(acl.GetSecurityDescriptorBinaryForm(), 0);
-                if (sd.DiscretionaryAcl == null || sd.Owner == null || !AdminSids.Contains(sd.Owner.Value)) return false;
+                if (sd.DiscretionaryAcl == null || sd.Owner == null || !trusted(sd.Owner)) return false;
                 int bad = inside ? WriteMask : AncestorMask;
                 foreach (GenericAce g in sd.DiscretionaryAcl)
                 {
                     var ace = g as QualifiedAce;
                     if (ace == null) return false;  // unbekannte Art von Eintrag
-                    if (ace.AceQualifier != AceQualifier.AccessAllowed || (ace.AceFlags & AceFlags.InheritOnly) != 0) continue;
-                    if (!AdminSids.Contains(ace.SecurityIdentifier.Value) && (ace.AccessMask & bad) != 0) return false;
+                    if (ace.AceQualifier != AceQualifier.AccessAllowed) continue;
+                    if ((ace.AceFlags & AceFlags.InheritOnly) != 0 && (!inside || ace.SecurityIdentifier.Value == "S-1-3-0")) continue;
+                    if (!trusted(ace.SecurityIdentifier) && (ace.AccessMask & bad) != 0) return false;
                 }
                 item = item is FileInfo ? ((FileInfo)item).Directory : ((DirectoryInfo)item).Parent;
             }
@@ -551,14 +592,23 @@ static class Program
             if (mpcDir == null) return 1;
         }
 
-        string user = WindowsIdentity.GetCurrent().Name, code = En ? "en" : "de";
+        // Ohne Admin-Rechte läuft der Updater als dieser Benutzer. Dürfen auch andere Konten den Ordner ändern,
+        // könnten sie MPC-HC oder den Updater austauschen: nur nach ausdrücklicher Bestätigung.
+        if (!admin && !AdminOnly(mpcDir, mpcDir, WindowsIdentity.GetCurrent().User.Value) &&
+            Choose(L("Auch andere Konten auf diesem PC dürfen " + mpcDir + " ändern. Sie könnten MPC-HC oder den Updater austauschen, " +
+                "und der ausgetauschte Updater liefe dann automatisch unter deinem Konto.\n\nRichte ihn hier nur ein, wenn du allen Konten auf diesem PC vertraust.",
+                "Other accounts on this PC can change " + mpcDir + ". They could replace MPC-HC or the updater, " +
+                "and the replaced updater would then run automatically under your account.\n\nOnly set it up here if you trust every account on this PC."),
+                MessageBoxIcon.Warning, L("Abbrechen", "Cancel"), L("Trotzdem einrichten", "Set up anyway")) != 1) return 1;
+
+        string code = En ? "en" : "de";
         string exe = InstalledExe(mpcDir), mpc = MpcExe(mpcDir);
         // Erst der Teil mit Admin-Rechten (Programmordner, Aufgabe, Verknüpfungen für alle), dann der des angemeldeten Benutzers.
         if (admin)
         {
-            if (RunElevated("--install-system " + Quote(mpcDir) + " " + Quote(user) + " " + code) != 0) return 1;
+            if (RunElevated("--install-system " + Quote(mpcDir) + " " + code) != 0) return 1;
         }
-        else SetUp(mpcDir, user, code, false);
+        else SetUp(mpcDir, code, false);
         SetOpenWith(exe, true);
         Relink(UserLinks(), mpc, exe, mpc);
         MessageBox.Show(L("Eingerichtet. Starte MPC-HC wie gewohnt.", "Set up. Start MPC-HC as usual.") +
@@ -567,7 +617,7 @@ static class Program
         return 0;
     }
 
-    static int InstallSystem(string mpcDir, string user, string lang)
+    static int InstallSystem(string mpcDir, string lang)
     {
         En = lang == "en";
         mpcDir = Path.GetFullPath(mpcDir).TrimEnd('\\');
@@ -575,14 +625,16 @@ static class Program
         if (!AdminOnly(mpcDir, mpcDir))
             throw new Exception(L("Nicht nur Administratoren dürfen " + mpcDir + " oder einen Ordner darüber ändern.",
                 "Not only administrators can change " + mpcDir + " or a folder above it."));
-        SetUp(mpcDir, user, lang, true);
+        SetUp(mpcDir, lang, true);
         return 0;
     }
 
     // Kopiert die Exe nach <MPC-HC>\MPCVR-Updater, merkt sich die Sprache und legt die Aufgabe an.
-    // admin: Aufgabe mit Admin-Rechten, Verknüpfungen für alle Benutzer; sonst alles nur für diesen Benutzer.
-    static void SetUp(string mpcDir, string user, string lang, bool admin)
+    // admin: Aufgabe als SYSTEM, Verknüpfungen für alle Benutzer; sonst alles nur für diesen Benutzer.
+    // Der Benutzer kommt aus dem eigenen Token, nicht von der Befehlszeile: unter UAC ist es derselbe wie ohne Admin-Rechte.
+    static void SetUp(string mpcDir, string lang, bool admin)
     {
+        var id = WindowsIdentity.GetCurrent();
         if (!File.Exists(MpcExe(mpcDir))) throw new Exception(L("mpc-hc64.exe nicht gefunden in ", "mpc-hc64.exe not found in ") + mpcDir);
         string exe = InstalledExe(mpcDir), dir = Path.GetDirectoryName(exe);
         Directory.CreateDirectory(dir);
@@ -591,7 +643,7 @@ static class Program
         if (admin && !AdminOnly(exe, mpcDir))
             throw new Exception(L("Nicht nur Administratoren dürfen " + exe + " ändern.", "Not only administrators can change " + exe + "."));
         File.WriteAllText(Path.Combine(dir, "language.txt"), lang);
-        try { RegisterTask(TaskName, TaskXml(exe, user, DateTime.Today, admin)); }
+        try { RegisterTask(TaskName, TaskXml(exe, id.Name, DateTime.Today, admin), admin, id.User.Value); }
         catch (UnauthorizedAccessException)
         {
             throw new Exception(L("Die Aufgabe \"" + TaskName + "\" gehört zu einer Einrichtung mit Administratorrechten. " +
@@ -635,6 +687,8 @@ static class Program
     static int UninstallSystem()
     {
         if (!IsInstalled) throw new Exception(L("Nicht eingerichtet: ", "Not set up: ") + Self);
+        if (!AdminOnly(Dir, MpcDir))
+            throw new Exception(L("Nicht nur Administratoren dürfen " + Dir + " ändern.", "Not only administrators can change " + Dir + "."));
         RemoveSetup(true);
         return 0;
     }
@@ -647,11 +701,13 @@ static class Program
         catch (FileNotFoundException) { }
         if (admin) Relink(CommonLinks(), Self, MpcExe(MpcDir), MpcExe(MpcDir));
         // Der eigene Ordner lässt sich erst löschen, wenn beide Prozesse beendet sind: cmd versucht es bis zu 5 Minuten lang.
-        string loop = "for /l %i in (1,1,300) do @(rmdir /s /q \"" + Dir + "\" 2>nul & if exist \"" + Dir + "\" ping -n 2 127.0.0.1 >nul)";
+        // ping mit vollem Pfad und System32 als Arbeitsordner: cmd sucht Programme sonst zuerst im Arbeitsordner.
+        string ping = Path.Combine(Environment.SystemDirectory, "PING.EXE");
+        string loop = "for /l %i in (1,1,300) do @(rmdir /s /q \"" + Dir + "\" 2>nul & if exist \"" + Dir + "\" \"" + ping + "\" -n 2 127.0.0.1 >nul)";
         var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/d /s /c \"" + loop + "\"");
         psi.UseShellExecute = false;
         psi.CreateNoWindow = true;
-        psi.WorkingDirectory = Path.GetTempPath();
+        psi.WorkingDirectory = Environment.SystemDirectory;
         Process.Start(psi);
     }
 
@@ -671,9 +727,13 @@ static class Program
         return p.ExitCode;
     }
 
-    static void RegisterTask(string name, string xml)
+    // 6 = anlegen oder ersetzen. admin: als SYSTEM (5 = Dienstkonto), damit nichts aus dem Profil des Benutzers
+    // (Umgebungsvariablen wie COR_PROFILER, Zertifikate, Proxy) in den Prozess mit Admin-Rechten gelangt.
+    // Der Benutzer darf die Aufgabe nur lesen und starten (GRGX), nicht ändern. Sonst: als der Benutzer, interaktiv (3).
+    static void RegisterTask(string name, string xml, bool admin, string userSid)
     {
-        Scheduler().GetFolder("\\").RegisterTask(name, xml, 6, null, null, 3, null);  // 6 = anlegen oder ersetzen, 3 = interaktiv
+        if (admin) Scheduler().GetFolder("\\").RegisterTask(name, xml, 6, null, null, 5, "D:(A;;FA;;;BA)(A;;FA;;;SY)(A;;GRGX;;;" + userSid + ")");
+        else Scheduler().GetFolder("\\").RegisterTask(name, xml, 6, null, null, 3, null);
     }
 
     static dynamic Scheduler()
@@ -683,15 +743,16 @@ static class Program
         return s;
     }
 
-    // Läuft beim Start von MPC-HC (über den Updater), bei der Anmeldung und täglich. admin: mit den höchsten Rechten des Benutzers.
+    // Läuft beim Start von MPC-HC (über den Updater), bei der Anmeldung des Benutzers und täglich. admin: als SYSTEM.
     static string TaskXml(string exe, string user, DateTime day, bool admin)
     {
         return "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n" +
             "<Task version=\"1.3\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n" +
             "  <RegistrationInfo><Description>" + L("Aktualisiert MPCVR-Plus (Branch " + Branch + "). Eingerichtet von MPCVR-Updater.",
                 "Updates MPCVR-Plus (branch " + Branch + "). Set up by MPCVR-Updater.") + "</Description></RegistrationInfo>\r\n" +
-            "  <Principals><Principal id=\"Author\"><UserId>" + SecurityElement.Escape(user) + "</UserId><LogonType>InteractiveToken</LogonType>" +
-            "<RunLevel>" + (admin ? "HighestAvailable" : "LeastPrivilege") + "</RunLevel></Principal></Principals>\r\n" +
+            "  <Principals><Principal id=\"Author\">" + (admin ? "<UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel>"
+                : "<UserId>" + SecurityElement.Escape(user) + "</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel>") +
+            "</Principal></Principals>\r\n" +
             "  <Settings>\r\n" +
             "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n" +
             "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n" +
@@ -858,7 +919,9 @@ static class Program
                 doc.LoadXml(TaskXml(@"C:\Program Files\MPC-HC\MPCVR-Updater\MPCVR-Updater.exe", "PC\\Nutzer & <Test>", new DateTime(2026, 12, 8), admin));
                 var ns = new XmlNamespaceManager(doc.NameTable);
                 ns.AddNamespace("t", "http://schemas.microsoft.com/windows/2004/02/mit/task");
-                check(doc.SelectSingleNode("//t:Principal/t:UserId", ns).InnerText == "PC\\Nutzer & <Test>", "TaskXml: Benutzer");
+                check(doc.SelectSingleNode("//t:Principal/t:UserId", ns).InnerText == (admin ? "S-1-5-18" : "PC\\Nutzer & <Test>"), "TaskXml: Benutzer");
+                check(doc.SelectSingleNode("//t:LogonTrigger/t:UserId", ns).InnerText == "PC\\Nutzer & <Test>", "TaskXml: Anmeldung");
+                check((doc.SelectSingleNode("//t:Principal/t:LogonType", ns) == null) == admin, "TaskXml: LogonType");
                 check(doc.SelectSingleNode("//t:Exec/t:Command", ns).InnerText == "\"C:\\Program Files\\MPC-HC\\MPCVR-Updater\\MPCVR-Updater.exe\"", "TaskXml: Befehl");
                 check(doc.SelectSingleNode("//t:CalendarTrigger/t:StartBoundary", ns).InnerText == "2026-12-08T12:00:00", "TaskXml: Startzeit");
                 check(doc.SelectSingleNode("//t:Principal/t:RunLevel", ns).InnerText == (admin ? "HighestAvailable" : "LeastPrivilege"), "TaskXml: RunLevel");
@@ -892,6 +955,17 @@ static class Program
             check(!AdminOnly(owned, owned), "AdminOnly: Ordner im Besitz des Benutzers");
             sec.AddAccessRule(new FileSystemAccessRule(WindowsIdentity.GetCurrent().User, FileSystemRights.FullControl, AccessControlType.Allow));
             Directory.SetAccessControl(owned, sec);  // als Besitzer darf er das, damit der Ordner wieder gelöscht werden kann
+            // Der Benutzer als weitere SID: sein Ordner zählt dann, sofern die Ordner darüber keine weiteren Schreiber haben
+            string me = WindowsIdentity.GetCurrent().User.Value;
+            check(AdminOnly(owned, owned, me) == AdminOnly(tmp, tmp, me), "AdminOnly: alsoTrusted");
+
+            // Eine Junction auf den Programmordner sieht nach Admin-Ordner aus, ihr Ziel ist aber nicht geprüft: nicht sicher.
+            string link = Path.Combine(tmp, "junction");
+            var mk = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/d /c mklink /J \"" + link + "\" \"" + programFiles + "\"")
+                { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true });
+            mk.WaitForExit();
+            check(Directory.Exists(link) && !AdminOnly(link, link), "AdminOnly: Junction");
+            if (Directory.Exists(link)) Directory.Delete(link);  // löscht nur die Junction, nicht das Ziel
             string mpc = Path.Combine(tmp, "mpc-hc64.exe"), upd = Path.Combine(tmp, "MPCVR-Updater.exe"), other = Path.Combine(tmp, "other.exe");
             dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
             Func<string, string, string, string> make = (name, target, args) =>
@@ -923,7 +997,12 @@ static class Program
             File.WriteAllText(Path.Combine(mpcvr, Files[0]), "stock");
             check(ChangedFiles(state, mpcvr).SequenceEqual(new[] { Files[0] }), "ChangedFiles: Renderer ersetzt");
         }
-        finally { Directory.Delete(tmp, true); }
+        finally
+        {
+            string link = Path.Combine(tmp, "junction");
+            if (Directory.Exists(link)) Directory.Delete(link);  // nie rekursiv durch die Junction löschen
+            Directory.Delete(tmp, true);
+        }
 
         return failed;
     }

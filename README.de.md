@@ -25,8 +25,8 @@ Um MPC-HC zu finden, schaut er in den Registry-Eintrag des MPC-HC-Setups, auf di
 
 Der Updater legt sich in den Unterordner `MPCVR-Updater` des MPC-HC-Ordners. Ob er dafür Administratorrechte braucht, hängt von diesem Ordner ab:
 
-- Dürfen nur Administratoren den Ordner ändern (wie unter `C:\Program Files`), fragt Windows einmal nach Administratorrechten. Die geplante Aufgabe läuft dann mit Administratorrechten, deshalb kommt beim Start von MPC-HC keine UAC-Abfrage. Dafür ist ein Administrator-Konto nötig.
-- Darfst du selbst in den Ordner schreiben (etwa bei einem portablen MPC-HC auf einem anderen Laufwerk), läuft alles ohne Administratorrechte und ohne UAC-Abfrage.
+- Dürfen nur Administratoren den Ordner ändern (wie unter `C:\Program Files`), fragt Windows einmal nach Administratorrechten. Die geplante Aufgabe läuft dann als SYSTEM, deshalb kommt beim Start von MPC-HC keine UAC-Abfrage. Dein Konto darf die Aufgabe nur starten, nicht ändern. Dafür ist ein Administrator-Konto nötig.
+- Darfst du selbst in den Ordner schreiben (etwa bei einem portablen MPC-HC auf einem anderen Laufwerk), läuft alles unter deinem Konto, ohne Administratorrechte und ohne UAC-Abfrage. Dürfen auch andere Konten auf dem PC den Ordner ändern (bei neuen Ordnern auf einem zweiten Laufwerk ist das Standard), warnt die Einrichtung: Sie könnten MPC-HC oder den Updater austauschen, und der ausgetauschte Updater liefe unter deinem Konto. Auf einem PC, den nur du benutzt, spielt das keine Rolle.
 - Dürfen andere Konten den Ordner ändern, du selbst aber nicht, bricht die Einrichtung ab. Ein Updater mit Administratorrechten wäre dort ein Einfallstor: Wer die Exe im Ordner austauscht, bekäme Administratorrechte.
 
 Die Sprache wechselst du, indem du `MPCVR-Updater.exe --install` im Ordner `MPCVR-Updater` noch einmal startest. Es geht immer nur eine Einrichtung, weil alle dieselbe Aufgabe „MPCVR-Plus Update“ nutzen.
@@ -45,7 +45,9 @@ Vor dem Ersetzen sichert sie die alten Dateien in `MPCVR-Updater\backup`. Klappt
 
 - Der Updater lädt nur das Zip, das wie das Release heißt, und vergleicht es mit der SHA-256-Prüfsumme, die GitHub für diese Datei meldet. Er packt genau zwei Dateien unter festen Namen aus.
 - Er nimmt nur Releases an, die aus dem Branch `dlss5` gebaut wurden.
-- Eine Aufgabe mit Administratorrechten richtet er nur für Ordner ein, die außer Administratoren, SYSTEM und TrustedInstaller niemand ändern darf. Das prüft er auch für die Ordner darüber und für die Besitzer. Vor jedem Update prüft die Aufgabe das erneut und bricht ab, wenn sich die Rechte geändert haben.
+- Eine Aufgabe mit Administratorrechten richtet er nur für Ordner auf einem lokalen, fest eingebauten Laufwerk ein, die außer Administratoren, SYSTEM und TrustedInstaller niemand ändern darf. Das prüft er auch für die Ordner darüber, für die Besitzer und darauf, ob eine Junction oder ein symbolischer Link im Pfad liegt.
+- Diese Aufgabe läuft als SYSTEM, nicht unter deinem Konto. So gelangt nichts aus deinem Benutzerprofil (Umgebungsvariablen, Zertifikate, Proxy) in den Prozess mit Administratorrechten.
+- Vor jedem Update prüft die Aufgabe die Renderer-Ordner erneut und bricht ab, wenn sich deren Rechte geändert haben. Eine schon ausgetauschte Updater-Exe erkennt das nicht; davor schützen die Prüfung beim Einrichten und die SYSTEM-Aufgabe.
 - Die Prüfsumme schützt vor beschädigten oder unterwegs veränderten Downloads. Ein schlechtes Release, das im Repository MPCVR-Plus selbst veröffentlicht wurde, erkennt sie nicht. Wer den Updater nutzt, vertraut diesem Repository.
 
 ## Entfernen
@@ -70,7 +72,7 @@ Gebaut wird mit dem C#-Compiler, der in Windows enthalten ist. Ein .NET SDK brau
 .\tests\sandbox.ps1
 ```
 
-`tests\sandbox.ps1` spielt Updates mit dem echten neuesten Release in einem Wegwerf-Ordner unter `%TEMP%` durch: Erstinstallation, gleiche Version, fehlende, überschriebene und schreibgeschützte Dateien und ein englisches Log. Außerdem prüft es, ob die Argumente beim Start unverändert ankommen. Es braucht Netz, verbraucht 9 der 60 GitHub-API-Abfragen pro Stunde und stößt die eingerichtete Aufgabe einmal an.
+`tests\sandbox.ps1` spielt Updates mit dem echten neuesten Release in einem Wegwerf-Ordner unter `%TEMP%` durch: Erstinstallation, gleiche Version, fehlende, überschriebene und schreibgeschützte Dateien und ein englisches Log. Außerdem prüft es, ob die Argumente beim Start unverändert ankommen. Es braucht Netz, verbraucht 9 der 60 GitHub-API-Abfragen pro Stunde und lässt die eingerichtete Aufgabe in Ruhe.
 
 ## Lizenz und Haftung
 

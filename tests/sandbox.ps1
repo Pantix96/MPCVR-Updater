@@ -1,6 +1,6 @@
 ﻿# Prüft --update und den Start von MPC-HC in einem Wegwerf-Ordner mit dem echten neuesten Release (braucht Netz, 9 GitHub-API-Abfragen).
 param([string]$Exe = (Join-Path $PSScriptRoot '..\MPCVR-Updater.exe'))
-# Nebenwirkung: Der Start-Test stößt die eingerichtete Aufgabe "MPCVR-Plus Update" an, wie jeder Start von MPC-HC.
+# Der Start-Test stößt die eingerichtete Aufgabe "MPCVR-Plus Update" nicht an: Der Updater startet nur eine Aufgabe, die auf ihn selbst zeigt.
 $ErrorActionPreference = 'Stop'
 $exe = Resolve-Path $Exe
 if (Get-Process mpc-hc64 -ErrorAction SilentlyContinue) { throw 'MPC-HC läuft: der Updater würde verschieben. Erst schließen.' }

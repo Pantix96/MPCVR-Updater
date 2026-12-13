@@ -25,8 +25,8 @@ To find MPC-HC, it checks the entry of the MPC-HC setup in the registry, the `mp
 
 The updater installs itself into the subfolder `MPCVR-Updater` of the MPC-HC folder. Whether it needs administrator rights depends on that folder:
 
-- If only administrators can change the folder (as in `C:\Program Files`), Windows asks once for administrator rights. The scheduled task then runs with administrator rights, so starting MPC-HC shows no UAC prompt. This needs an administrator account.
-- If you can write to the folder yourself (a portable MPC-HC on another drive, for example), everything runs without administrator rights and without a UAC prompt.
+- If only administrators can change the folder (as in `C:\Program Files`), Windows asks once for administrator rights. The scheduled task then runs as SYSTEM, so starting MPC-HC shows no UAC prompt. Your account may only start the task, not change it. This needs an administrator account.
+- If you can write to the folder yourself (a portable MPC-HC on another drive, for example), everything runs under your account without administrator rights and without a UAC prompt. If other accounts on the PC can change that folder too (the default for new folders on a second drive), setup warns you: they could replace MPC-HC or the updater, and the replaced updater would run under your account. On a PC only you use, that does not matter.
 - If other accounts can change the folder but you cannot, setup stops. An updater with administrator rights in such a folder would let anyone who replaces the exe there gain administrator rights.
 
 To switch the language later, run `MPCVR-Updater.exe --install` again from the `MPCVR-Updater` folder. Only one setup at a time is supported, because all setups share the task "MPCVR-Plus Update".
@@ -45,7 +45,9 @@ Before replacing anything, the task backs up the old files in `MPCVR-Updater\bac
 
 - The updater downloads only the release zip named after the tag and checks it against the SHA-256 checksum that GitHub reports for that file. It extracts exactly two files under fixed names.
 - It accepts only releases built from the `dlss5` branch.
-- A task with administrator rights is set up only for folders that no one except administrators, SYSTEM and TrustedInstaller can change. It checks the folders above them and who owns each folder as well. The task checks this again before every update and stops if the rights have changed.
+- A task with administrator rights is set up only for folders on a local fixed drive that no one except administrators, SYSTEM and TrustedInstaller can change. It checks the folders above them, who owns each folder and whether a junction or symbolic link is in the path.
+- That task runs as SYSTEM and not as your account. Nothing from your user profile (environment variables, certificates, proxy) reaches the process with administrator rights.
+- Before every update the task checks the renderer folders again and stops if their rights have changed. That cannot protect an updater exe that was already replaced; the setup check and the SYSTEM task have to do that.
 - The checksum guards against damaged downloads and downloads changed on the way. It cannot catch a bad release that was published in the MPCVR-Plus repository itself. By using this updater you trust that repository.
 
 ## Uninstall
@@ -70,7 +72,7 @@ The C# compiler that ships with Windows builds the updater, so you do not need a
 .\tests\sandbox.ps1
 ```
 
-`tests\sandbox.ps1` runs updates with the real latest release in a throwaway folder under `%TEMP%`: first install, same version, missing, overwritten and read-only files, and an English log. It also checks that arguments reach MPC-HC unchanged. It needs network access, uses 9 of the 60 GitHub API requests allowed per hour and triggers the installed task once.
+`tests\sandbox.ps1` runs updates with the real latest release in a throwaway folder under `%TEMP%`: first install, same version, missing, overwritten and read-only files, and an English log. It also checks that arguments reach MPC-HC unchanged. It needs network access, uses 9 of the 60 GitHub API requests allowed per hour and leaves the installed task alone.
 
 ## License and liability
 
